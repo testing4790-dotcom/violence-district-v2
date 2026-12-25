@@ -157,56 +157,26 @@ end
 -- ============================================================
 local lastAutoAttack = 0
 local comboStep = 0
-local cachedButtons = { light = nil, heavy = nil, lastScan = 0 }
 
-local function findMobileAttackButton(kind)
+local function getMobileBtn(btnName)
     local pg = LP:FindFirstChild("PlayerGui")
     if not pg then return nil end
-    local keywords = (kind == "Heavy")
-        and { "heavy", "m2", "strong", "special" }
-        or  { "light", "m1", "attack", "basic", "slash", "hit" }
-
-    local best, bestScore = nil, 0
-    for _, d in ipairs(pg:GetDescendants()) do
-        if (d:IsA("TextButton") or d:IsA("ImageButton")) and d.Visible then
-            local full = string.lower(d:GetFullName())
-            -- Jangan klik tombol WindUI sendiri
-            if not string.find(full, "windui", 1, true) then
-                local label = string.lower(d.Name)
-                if d:IsA("TextButton") and type(d.Text) == "string" then
-                    label = label .. " " .. string.lower(d.Text)
-                end
-                -- Banyak tombol mobile berupa ImageButton yang teksnya ada di child TextLabel
-                for _, sub in ipairs(d:GetDescendants()) do
-                    if sub:IsA("TextLabel") and type(sub.Text) == "string" and #sub.Text > 0 then
-                        label = label .. " " .. string.lower(sub.Text)
-                    end
-                end
-                for i, kw in ipairs(keywords) do
-                    if string.find(label, kw, 1, true) then
-                        local score = (#keywords - i + 1) * 10
-                        if string.find(full, "mobile", 1, true) or string.find(full, "combat", 1, true) or string.find(full, "action", 1, true) then
-                            score = score + 5
-                        end
-                        if score > bestScore then
-                            bestScore = score
-                            best = d
-                        end
-                        break
-                    end
-                end
-            end
-        end
+    local mc = pg:FindFirstChild("MobileControls")
+    local br = mc and mc:FindFirstChild("BottomRightButtons")
+    local btn = br and br:FindFirstChild(btnName)
+    if btn and (btn:IsA("ImageButton") or btn:IsA("TextButton")) and btn.Visible then
+        return btn
     end
-    return best
+    return nil
 end
 
-local function pressGuiButton(btn)
+local function pressGuiButton(btn, holdSec)
     if not btn or not btn.Parent then return false end
+    holdSec = holdSec or 0.06
     local fired = false
     if type(firesignal) == "function" then
         pcall(function() firesignal(btn.MouseButton1Down); fired = true end)
-        task.delay(0.05, function()
+        task.delay(holdSec, function()
             pcall(function() firesignal(btn.MouseButton1Up) end)
             pcall(function() firesignal(btn.Activated) end)
         end)
@@ -217,7 +187,7 @@ local function pressGuiButton(btn)
         local cy = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5 + 36
         pcall(function()
             VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-            task.delay(0.05, function()
+            task.delay(holdSec, function()
                 pcall(function() VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1) end)
             end)
             fired = true
@@ -227,15 +197,9 @@ local function pressGuiButton(btn)
 end
 
 local function triggerNativeAttack(kind)
-    local now = tick()
-    if now - cachedButtons.lastScan > 5 then
-        cachedButtons.lastScan = now
-        cachedButtons.light = findMobileAttackButton("Light")
-        cachedButtons.heavy = findMobileAttackButton("Heavy")
-    end
-    local btn = (kind == "Heavy") and cachedButtons.heavy or cachedButtons.light
-    if btn and btn.Parent and btn.Visible then
-        if pressGuiButton(btn) then return true end
+    local btn = getMobileBtn((kind == "Heavy") and "HeavyAttack" or "LightAttack")
+    if btn then
+        if pressGuiButton(btn, 0.06) then return true end
     end
     -- Fallback mouse click (PC / emulator)
     if kind == "Heavy" and type(mouse2click) == "function" then
@@ -312,10 +276,15 @@ local lastDodgeTime = 0
 local combatConns = {}
 
 local function doBlockParry()
-    if not R.StartBlock then return end
     local now = os.clock()
     if now - lastParryTime < C.parryCooldown then return end
     lastParryTime = now
+    -- Prioritaskan tombol Block asli di HP agar animasi + state 100% sinkron
+    local btn = getMobileBtn("Block")
+    if btn and pressGuiButton(btn, C.parryHold) then
+        return
+    end
+    if not R.StartBlock then return end
     pcall(function()
         R.StartBlock:FireServer({
             blockStrength = 1,
@@ -330,10 +299,15 @@ local function doBlockParry()
 end
 
 local function doDodge(dir)
-    if not R.StartDodge then return end
     local now = os.clock()
     if now - lastDodgeTime < C.dodgeCooldown then return end
     lastDodgeTime = now
+    -- Prioritaskan tombol Dodge asli di HP
+    local btn = getMobileBtn("Dodge")
+    if btn and pressGuiButton(btn, 0.06) then
+        return
+    end
+    if not R.StartDodge then return end
     local d = dir
     if typeof(d) ~= "Vector3" or d.Magnitude < 0.01 then
         local root = getLocalRoot()
