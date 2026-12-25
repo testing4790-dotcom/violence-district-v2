@@ -13,6 +13,7 @@ local Players     = game:GetService("Players")
 local RS          = game:GetService("ReplicatedStorage")
 local WS          = game:GetService("Workspace")
 local Lighting    = game:GetService("Lighting")
+local HttpService = game:GetService("HttpService")
 local RunService  = game:GetService("RunService")
 local LP          = Players.LocalPlayer
 local RemotesRoot = RS:FindFirstChild("Remotes") or RS:WaitForChild("Remotes", 10)
@@ -858,6 +859,17 @@ local function fireChangeOption()
     end
 end
 
+local speedSendToken = 0
+local function scheduleFireChangeOption(delay)
+    speedSendToken = speedSendToken + 1
+    local token = speedSendToken
+    task.delay(delay or 0.25, function()
+        if token == speedSendToken and C.speedOn then
+            fireChangeOption()
+        end
+    end)
+end
+
 local function setSpeedOn(on)
     if on == C.speedOn then return end
     C.speedOn = on
@@ -939,7 +951,55 @@ end
 -- ============================================================
 -- Auto Repair (scan generator sudah benar + skillcheck)
 -- ============================================================
-local lastRepairFire = 0
+local repairSession = {
+    active = false,
+    gen = nil,
+    point = nil,
+    guid = nil,
+    char = nil,
+    startedAt = 0,
+    progressAtStart = 0,
+}
+
+local function newGuid()
+    local ok, g = pcall(function()
+        return HttpService:GenerateGUID(false)
+    end)
+    if ok and type(g) == "string" and #g > 10 then
+        return g
+    end
+    return string.format("%d-%d-%d", os.time(), math.random(100000, 999999), math.random(100000, 999999))
+end
+
+local function stopRepairSession(reason)
+    if not repairSession.active then return end
+    local point, guid, char = repairSession.point, repairSession.guid, repairSession.char
+    repairSession.active = false
+    repairSession.gen = nil
+    repairSession.point = nil
+    repairSession.guid = nil
+    repairSession.char = nil
+    if R.Repair and point and guid and char then
+        pcall(function() R.Repair:FireServer(point, false, nil, guid, char) end)
+        sysLog("repair stop reason=" .. tostring(reason or ""))
+    end
+end
+
+local function startRepairSession(gen, point, dist)
+    local char = LP.Character
+    if not char or not point or not R.Repair then return end
+    local guid = newGuid()
+    repairSession.active = true
+    repairSession.gen = gen
+    repairSession.point = point
+    repairSession.guid = guid
+    repairSession.char = char
+    repairSession.startedAt = tick()
+    repairSession.progressAtStart = getGenProgress(gen)
+    pcall(function() R.Repair:FireServer(point, true, nil, guid, char) end)
+    sysLog(string.format("repair start gen=%s point=%s dist=%.1f guid=%s",
+        gen:GetFullName(), point.Name, dist or -1, guid))
+end
 
 local function findNearestGenerator(maxDist)
     local myRoot = getRoot(LP.Character)
@@ -976,10 +1036,20 @@ local function findNearestGenerator(maxDist)
 end
 
 local function tryAutoRepair()
-    local myRoot = getRoot(LP.Character)
-    if not myRoot then return end
+    local myChar = LP.Character
+    local myHum = getHum(myChar)
+    local myRoot = getRoot(myChar)
+    if not myRoot or not myHum or myHum.Health <= 0
+        or isKnockedChar(myChar) or isHookedChar(myChar) or isCarriedChar(myChar) then
+        stopRepairSession("invalid-state")
+        return
+    end
+
     local gen, point, dist = findNearestGenerator(10)
-    if not gen then return end
+    if not gen or not point then
+        stopRepairSession("no-generator-in-range")
+        return
+    end
 
     -- Perfect skillcheck bila GUI skillcheck sedang tampil
     local pg = LP:FindFirstChild("PlayerGui")
@@ -991,37 +1061,91 @@ local function tryAutoRepair()
         pcall(function() check.Visible = false end)
     end
 
-    -- Mulai repair kalau belum ada yang repair
+    local moving = myHum.MoveDirection.Magnitude > 0.05
+    if moving then
+        stopRepairSession("moving")
+        return
+    end
+
     local count = gen:GetAttribute("PlayersRepairingCount")
-    local nobodyRepairing = (type(count) ~= "number") or count <= 0
-    if nobodyRepairing and tick() - lastRepairFire >= 1 then
-        lastRepairFire = tick()
-        local firedPrompt = false
-        for _, o in ipairs(gen:GetDescendants()) do
-            if o:IsA("ProximityPrompt") and o.Enabled then
-                pcall(fireproximityprompt, o)
-                firedPrompt = true
-                break
-            end
+    local repairingCount = type(count) == "number" and count or 0
+
+    if repairSession.active then
+        if repairSession.char ~= myChar or repairSession.gen ~= gen or repairSession.point ~= point then
+            stopRepairSession("target-changed")
+            return
         end
-        for _, r in ipairs(RepairRemotes) do
-            pcall(function() r:FireServer(gen) end)
+        if getGenProgress(gen) >= 99.5 then
+            stopRepairSession("done")
+            return
         end
-        sysLog(string.format("repair start gen=%s dist=%.1f prompt=%s",
-            gen:GetFullName(), dist or -1, tostring(firedPrompt)))
+        if tick() - repairSession.startedAt > 2
+            and getGenProgress(gen) <= repairSession.progressAtStart + 0.05
+            and repairingCount <= 0 then
+            stopRepairSession("retry-no-progress")
+            return
+        end
+        return
+    end
+
+    if repairingCount <= 0 then
+        startRepairSession(gen, point, dist)
     end
 end
 
 -- ============================================================
 -- Auto Heal / Revive
 -- ============================================================
-local lastHealFire = 0
 local activeHealTarget = nil
+local healSession = {
+    active = false,
+    target = nil,
+    targetChar = nil,
+    root = nil,
+    guid = nil,
+    startedAt = 0,
+}
+
+local function stopHealSession(reason)
+    if not healSession.active then return end
+    local root, guid, char = healSession.root, healSession.guid, healSession.targetChar
+    healSession.active = false
+    healSession.target = nil
+    healSession.targetChar = nil
+    healSession.root = nil
+    healSession.guid = nil
+    if R.Heal and root and guid and char then
+        pcall(function() R.Heal:FireServer(root, false, guid, char) end)
+        sysLog("heal stop reason=" .. tostring(reason or ""))
+    end
+end
+
+local function startHealSession(target, targetChar, root, dist)
+    if not target or not targetChar or not root or not R.Heal then return end
+    local guid = newGuid()
+    healSession.active = true
+    healSession.target = target
+    healSession.targetChar = targetChar
+    healSession.root = root
+    healSession.guid = guid
+    healSession.startedAt = tick()
+    pcall(function() R.Heal:FireServer(root, true, guid, targetChar) end)
+    sysLog(string.format("heal start target=%s root=%s dist=%.1f guid=%s",
+        target.Name, root:GetFullName(), dist or -1, guid))
+end
 
 local function findHealTarget()
-    local myRoot = getRoot(LP.Character)
+    local myChar = LP.Character
+    local myHum = getHum(myChar)
+    local myRoot = getRoot(myChar)
     if not myRoot then return nil end
-    local best, bestDist = nil, 8
+
+    -- Self-heal saat karakter lokal knocked
+    if myHum and isKnockedChar(myChar) and not isHookedChar(myChar) and not isCarriedChar(myChar) then
+        return LP, myChar, myRoot, 0
+    end
+
+    local best, bestChar, bestRoot, bestDist = nil, nil, nil, 8
     for _, p in ipairs(Players:GetPlayers()) do
         if p ~= LP and p.Character then
             local c = p.Character
@@ -1035,23 +1159,33 @@ local function findHealTarget()
                     local d = (myRoot.Position - root.Position).Magnitude
                     if d <= bestDist then
                         best = p
+                        bestChar = c
+                        bestRoot = root
                         bestDist = d
                     end
                 end
             end
         end
     end
-    return best
+    if best then return best, bestChar, bestRoot, bestDist end
+    return nil
 end
 
 local function tryAutoHeal()
-    local target = findHealTarget()
-    if not target or not target.Character then
+    local myChar = LP.Character
+    local myHum = getHum(myChar)
+    if not myChar or not getRoot(myChar) then
+        stopHealSession("no-root")
+        return
+    end
+
+    local target, targetChar, targetRoot, dist = findHealTarget()
+    if not target or not targetChar or not targetRoot then
+        stopHealSession("no-target")
         activeHealTarget = nil
         return
     end
     activeHealTarget = target
-    local targetChar = target.Character
 
     -- Perfect skillcheck heal
     local pg = LP:FindFirstChild("PlayerGui")
@@ -1063,28 +1197,22 @@ local function tryAutoHeal()
         pcall(function() check.Visible = false end)
     end
 
-    if tick() - lastHealFire >= 1 then
-        lastHealFire = tick()
-        local foundPrompt = false
-        for _, o in ipairs(targetChar:GetDescendants()) do
-            if o:IsA("ProximityPrompt") and o.Enabled then
-                local pn = string.lower(o.Name)
-                if string.find(pn, "heal", 1, true)
-                    or string.find(pn, "revive", 1, true)
-                    or string.find(pn, "help", 1, true) then
-                    pcall(fireproximityprompt, o)
-                    foundPrompt = true
-                    break
-                end
-            end
-        end
-        if not foundPrompt then
-            for _, r in ipairs(HealRemotes) do
-                pcall(function() r:FireServer(target) end)
-            end
-        end
-        sysLog("heal start target=" .. target.Name .. " prompt=" .. tostring(foundPrompt))
+    local moving = myHum and myHum.MoveDirection.Magnitude > 0.05
+    if moving then
+        stopHealSession("moving")
+        return
     end
+
+    if healSession.active then
+        if healSession.target ~= target or healSession.targetChar ~= targetChar
+            or healSession.root ~= targetRoot then
+            stopHealSession("target-changed")
+            return
+        end
+        return
+    end
+
+    startHealSession(target, targetChar, targetRoot, dist)
 end
 
 -- ============================================================
@@ -1211,6 +1339,7 @@ PlayerTab:Toggle({
     Value = false,
     Callback = function(v)
         C.autoRepair = v
+        if not v then stopRepairSession("toggle-off") end
         sysLog("autoRepair=" .. tostring(v) .. " (butuh generator <=10 studs)")
     end,
 })
@@ -1219,6 +1348,7 @@ PlayerTab:Toggle({
     Value = false,
     Callback = function(v)
         C.autoHeal = v
+        if not v then stopHealSession("toggle-off") end
         sysLog("autoHeal=" .. tostring(v) .. " (butuh target <=8 studs)")
     end,
 })
@@ -1236,13 +1366,13 @@ PlayerTab:Slider({
     Title = "Speed Value",
     Value = { Min = 16, Max = 120, Default = 24 },
     Step = 1,
-    Callback = function(v)
-        C.speed = v
-        if C.speedOn then
-            fireChangeOption()
-            applySpeed()
-        end
-    end,
+        Callback = function(v)
+            C.speed = v
+            if C.speedOn then
+                scheduleFireChangeOption(0.25)
+                applySpeed()
+            end
+        end,
 })
 PlayerTab:Button({
     Title = "Matikan Semua Fitur",
@@ -1250,6 +1380,8 @@ PlayerTab:Button({
         C.autoAtk = false
         C.autoRepair = false
         C.autoHeal = false
+        stopRepairSession("all-off")
+        stopHealSession("all-off")
         C.espSurvivors = false
         C.espKillers = false
         C.espGen = false
@@ -1399,6 +1531,8 @@ local function StopAll()
     C.autoAtk = false
     C.autoRepair = false
     C.autoHeal = false
+    stopRepairSession("stop-all")
+    stopHealSession("stop-all")
     C.espSurvivors = false
     C.espKillers = false
     C.espGen = false
