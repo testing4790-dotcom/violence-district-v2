@@ -212,7 +212,8 @@ local function pressGuiButton(btn, holdSec)
     end
 
     -- 2. firesignal pelengkap (tidak memblokir VIM)
-    if type(firesignal) == "function" then
+    -- Di HP (TouchEnabled), lewati MouseButton1Down/Up agar kursor mouse PC tidak muncul
+    if (not UIS.TouchEnabled) and type(firesignal) == "function" then
         pcall(function() firesignal(btn.MouseButton1Down); fired = true end)
         task.delay(holdSec, function()
             pcall(function() firesignal(btn.MouseButton1Up) end)
@@ -909,6 +910,10 @@ local lastESP, lastLock, lastAtk, lastUlt, lastFlush = 0, 0, 0, 0, 0
 task.spawn(function()
     while running do
         local now = tick()
+        -- Sembunyikan kursor mouse PC di layar HP
+        if UIS.TouchEnabled and UIS.MouseIconEnabled then
+            pcall(function() UIS.MouseIconEnabled = false end)
+        end
         if C.autoFace then
             pcall(updateAutoFace)
         end
