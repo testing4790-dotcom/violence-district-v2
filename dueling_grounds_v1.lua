@@ -211,9 +211,11 @@ local function pressGuiButton(btn, holdSec)
         end
     end
 
-    -- 2. firesignal pelengkap (tidak memblokir VIM)
-    -- Di HP (TouchEnabled), lewati MouseButton1Down/Up agar kursor mouse PC tidak muncul
-    if (not UIS.TouchEnabled) and type(firesignal) == "function" then
+    -- 2. firesignal: dipakai juga di HP karena handler serangan game mendengarkan
+    --    MouseButton1Down; tanpa ini SendTouchEvent saja bisa memicu animasi
+    --    tetapi hit/target tidak terdaftar (serangan terlihat "nebas angin").
+    --    Kursor mouse PC dicegah lewat UIS.MouseIconEnabled=false di master loop.
+    if type(firesignal) == "function" then
         pcall(function() firesignal(btn.MouseButton1Down); fired = true end)
         task.delay(holdSec, function()
             pcall(function() firesignal(btn.MouseButton1Up) end)
