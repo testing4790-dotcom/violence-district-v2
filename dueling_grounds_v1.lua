@@ -12,6 +12,7 @@ local Players    = game:GetService("Players")
 local RS         = game:GetService("ReplicatedStorage")
 local WS         = game:GetService("Workspace")
 local Lighting   = game:GetService("Lighting")
+local VIM        = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
 local LP         = Players.LocalPlayer
 
 local RemotesRoot = RS:FindFirstChild("Remotes") or RS:WaitForChild("Remotes", 10)
@@ -63,6 +64,10 @@ end
 -- ============================================================
 local C = {
     -- Combat
+    autoAttack       = false,
+    attackMode       = "Light", -- "Light", "Heavy", "Combo (3L+1H)"
+    attackRange      = 11,
+    attackDelay      = 0.65,
     autoParryBlock   = false,
     autoParryInstant = false,
     autoDodge        = false,
@@ -85,6 +90,7 @@ local C = {
     antiLag          = false,
     -- Safe Logger
     safeLogOn        = false,
+    recordOutOn      = false,
 }
 
 -- ============================================================
@@ -144,6 +150,152 @@ local function isEnemyAlive(model)
     end
     local hum = model:FindFirstChildOfClass("Humanoid")
     return hum and hum.Health > 0
+end
+
+-- ============================================================
+-- Auto Attack (Trigger tombol / input asli -> animasi + hitbox penuh)
+-- ============================================================
+local lastAutoAttack = 0
+local comboStep = 0
+local cachedButtons = { light = nil, heavy = nil, lastScan = 0 }
+
+local function findMobileAttackButton(kind)
+    local pg = LP:FindFirstChild("PlayerGui")
+    if not pg then return nil end
+    local keywords = (kind == "Heavy")
+        and { "heavy", "m2", "strong", "special" }
+        or  { "light", "m1", "attack", "basic", "slash", "hit" }
+
+    local best, bestScore = nil, 0
+    for _, d in ipairs(pg:GetDescendants()) do
+        if (d:IsA("TextButton") or d:IsA("ImageButton")) and d.Visible then
+            local full = string.lower(d:GetFullName())
+            -- Jangan klik tombol WindUI sendiri
+            if not string.find(full, "windui", 1, true) then
+                local label = string.lower(d.Name)
+                if d:IsA("TextButton") and type(d.Text) == "string" then
+                    label = label .. " " .. string.lower(d.Text)
+                end
+                for i, kw in ipairs(keywords) do
+                    if string.find(label, kw, 1, true) then
+                        local score = (#keywords - i + 1) * 10
+                        if string.find(full, "mobile", 1, true) or string.find(full, "combat", 1, true) or string.find(full, "action", 1, true) then
+                            score = score + 5
+                        end
+                        if score > bestScore then
+                            bestScore = score
+                            best = d
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function pressGuiButton(btn)
+    if not btn or not btn.Parent then return false end
+    local fired = false
+    if type(firesignal) == "function" then
+        pcall(function() firesignal(btn.MouseButton1Down); fired = true end)
+        task.delay(0.05, function()
+            pcall(function() firesignal(btn.MouseButton1Up) end)
+            pcall(function() firesignal(btn.Activated) end)
+        end)
+        if fired then return true end
+    end
+    if VIM and btn.AbsoluteSize.X > 0 and btn.AbsoluteSize.Y > 0 then
+        local cx = btn.AbsolutePosition.X + btn.AbsoluteSize.X * 0.5
+        local cy = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5 + 36
+        pcall(function()
+            VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+            task.delay(0.05, function()
+                pcall(function() VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1) end)
+            end)
+            fired = true
+        end)
+    end
+    return fired
+end
+
+local function triggerNativeAttack(kind)
+    local now = tick()
+    if now - cachedButtons.lastScan > 5 then
+        cachedButtons.lastScan = now
+        cachedButtons.light = findMobileAttackButton("Light")
+        cachedButtons.heavy = findMobileAttackButton("Heavy")
+    end
+    local btn = (kind == "Heavy") and cachedButtons.heavy or cachedButtons.light
+    if btn and btn.Parent and btn.Visible then
+        if pressGuiButton(btn) then return true end
+    end
+    -- Fallback mouse click (PC / emulator)
+    if kind == "Heavy" and type(mouse2click) == "function" then
+        pcall(mouse2click)
+        return true
+    elseif kind ~= "Heavy" and type(mouse1click) == "function" then
+        pcall(mouse1click)
+        return true
+    end
+    return false
+end
+
+local function updateAutoAttack()
+    if not C.autoAttack then return end
+    local now = tick()
+    if now - lastAutoAttack < C.attackDelay then return end
+    local myRoot = getLocalRoot()
+    if not myRoot then return end
+
+    local nearest, nearestDist = nil, C.attackRange
+    for _, m in ipairs(getEnemyModels()) do
+        if isEnemyAlive(m) and m:GetAttribute("InSafeZone") ~= true then
+            local hrp = m:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                local d = (myRoot.Position - hrp.Position).Magnitude
+                if d <= nearestDist then
+                    nearestDist = d
+                    nearest = hrp
+                end
+            end
+        end
+    end
+    if not nearest then return end
+
+    local kind = "Light"
+    if C.attackMode == "Heavy" then
+        kind = "Heavy"
+    elseif C.attackMode == "Combo (3L+1H)" then
+        comboStep = (comboStep % 4) + 1
+        kind = (comboStep == 4) and "Heavy" or "Light"
+    end
+
+    lastAutoAttack = now
+    triggerNativeAttack(kind)
+end
+
+local function dumpMobileButtons()
+    local pg = LP:FindFirstChild("PlayerGui")
+    if not pg then return end
+    local out = { "[MOBILE BUTTONS DUMP] place=" .. tostring(game.PlaceId) }
+    for _, d in ipairs(pg:GetDescendants()) do
+        if (d:IsA("TextButton") or d:IsA("ImageButton")) and d.Visible then
+            local full = d:GetFullName()
+            if not string.find(string.lower(full), "windui", 1, true) then
+                local txt = d:IsA("TextButton") and d.Text or ""
+                out[#out + 1] = string.format("%s <%s> text=%q size=%dx%d",
+                    full, d.ClassName, txt, math.floor(d.AbsoluteSize.X), math.floor(d.AbsoluteSize.Y))
+            end
+        end
+    end
+    if type(writefile) == "function" then
+        pcall(writefile, "dg_buttons.txt", table.concat(out, "\n") .. "\n")
+        notify("Button Dump", string.format("%d tombol -> dg_buttons.txt", #out - 1))
+    else
+        notify("Button Dump", "writefile tidak tersedia")
+    end
 end
 
 -- ============================================================
@@ -537,7 +689,16 @@ end
 -- Safe Event Logger (Hanya OnClientEvent, TANPA hook __namecall!)
 -- ============================================================
 local SAFE_LOG_FILE = "dg_safe_log.txt"
-local slog = { on = false, lines = {}, buf = {}, conns = {}, t0 = 0 }
+local slog = { on = false, lines = {}, buf = {}, conns = {}, t0 = 0, outHooked = false, oldNC = nil, myNC = nil, mt = nil }
+local OUT_NOISE = {
+    UpdateCharacterCFrame = true,
+    SetDesiredLookDirection = true,
+    SetDesiredMoveDirection = true,
+    UpdateDistanceTraveled = true,
+    UpdateResetCountdown = true,
+    UpdateCharacterBatchCFrame = true,
+    UpdatePing = true,
+}
 
 local function ser(v, d)
     d = d or 0
@@ -614,15 +775,73 @@ local function stopSafeLog()
     notify("Safe Logger", string.format("OFF (%d baris -> %s)", #slog.lines, SAFE_LOG_FILE))
 end
 
+-- Hook OUT On-Demand (hanya aktif saat toggle ON, langsung dilepas saat OFF)
+local function startOutRecord()
+    if slog.outHooked then return end
+    if not slog.on then startSafeLog() end
+    local okMt, mt = pcall(getrawmetatable, game)
+    if not okMt or not mt or not mt.__namecall or not newcclosure then
+        notify("Record OUT", "Executor tidak mendukung hook metatable")
+        return
+    end
+    slog.mt = mt
+    slog.oldNC = mt.__namecall
+    slog.myNC = newcclosure(function(self, ...)
+        local m = getnamecallmethod()
+        if C.recordOutOn and (m == "FireServer" or m == "InvokeServer") and typeof(self) == "Instance" then
+            if not OUT_NOISE[self.Name] then
+                local args = {...}
+                local n = select("#", ...)
+                pcall(function()
+                    local rel = self:GetFullName():gsub("^ReplicatedStorage%.Remotes%.?", "")
+                    local p = {}
+                    for i = 1, n do p[i] = ser(args[i], 0) end
+                    local line = string.format("[%.3f] OUT %s %s(%s)", os.clock() - slog.t0, m, rel, table.concat(p, ", "))
+                    slog.lines[#slog.lines + 1] = line
+                    slog.buf[#slog.buf + 1] = line
+                end)
+            end
+        end
+        return slog.oldNC(self, ...)
+    end)
+    local ok = pcall(function()
+        setreadonly(mt, false)
+        mt.__namecall = slog.myNC
+        setreadonly(mt, true)
+    end)
+    if ok then
+        slog.outHooked = true
+        notify("Record OUT", "ON (sementara) -> " .. SAFE_LOG_FILE)
+    end
+end
+
+local function stopOutRecord()
+    if not slog.outHooked then return end
+    slog.outHooked = false
+    pcall(function()
+        if slog.mt and slog.mt.__namecall == slog.myNC then
+            setreadonly(slog.mt, false)
+            slog.mt.__namecall = slog.oldNC
+            setreadonly(slog.mt, true)
+        end
+    end)
+    flushSafeLog()
+    notify("Record OUT", "OFF & hook dilepas (hitreg normal)")
+end
+
 -- ============================================================
 -- Master Loop
 -- ============================================================
 local running = true
-local lastESP, lastLock, lastFlush = 0, 0, 0
+local lastESP, lastLock, lastAtk, lastFlush = 0, 0, 0, 0
 
 task.spawn(function()
     while running do
         local now = tick()
+        if C.autoAttack and now - lastAtk >= 0.08 then
+            lastAtk = now
+            pcall(updateAutoAttack)
+        end
         if now - lastESP >= 0.25 then
             lastESP = now
             pcall(updateESP)
@@ -677,6 +896,30 @@ local LogTab    = Window:Tab({ Title = "Logger", Icon = "info" })
 pcall(function() Window:SelectTab(1) end)
 
 -- Combat Tab
+CombatTab:Section({ Title = "Auto Attack (Animasi Asli + Jarak Hitbox)", Icon = "swords" })
+CombatTab:Toggle({
+    Title = "Auto Attack (Dalam Jarak)",
+    Value = false,
+    Callback = function(v) C.autoAttack = v end,
+})
+CombatTab:Dropdown({
+    Title = "Mode Serangan",
+    Values = { "Light", "Heavy", "Combo (3L+1H)" },
+    Callback = function(v) C.attackMode = v end,
+})
+CombatTab:Slider({
+    Title = "Jarak Hitbox (studs)",
+    Value = { Min = 5, Max = 20, Default = 11 },
+    Step = 1,
+    Callback = function(v) C.attackRange = v end,
+})
+CombatTab:Slider({
+    Title = "Jeda Serang (ms)",
+    Value = { Min = 300, Max = 1500, Default = 650 },
+    Step = 50,
+    Callback = function(v) C.attackDelay = v / 1000 end,
+})
+
 CombatTab:Section({ Title = "Defense (Tanpa Hook Hitreg Aman)", Icon = "shield" })
 CombatTab:Toggle({
     Title = "Auto Parry (StartBlock)",
@@ -773,6 +1016,7 @@ UtilTab:Button({
     Title = "Matikan Semua Fitur",
     Callback = function()
         C.autoParryBlock = false
+        C.autoAttack = false
         C.autoParryInstant = false
         C.autoDodge = false
         C.autoLock = false
@@ -780,10 +1024,12 @@ UtilTab:Button({
         C.fullbright = false
         C.noFog = false
         C.antiLag = false
+        C.recordOutOn = false
         clearTargetLock()
         clearESP()
         refreshLight()
         refreshAntiLag()
+        stopOutRecord()
         stopSafeLog()
         notify("DG V1", "Semua fitur dimatikan")
     end,
@@ -799,9 +1045,21 @@ LogTab:Toggle({
         if v then startSafeLog() else stopSafeLog() end
     end,
 })
+LogTab:Toggle({
+    Title = "Record OUT On-Demand (Ult/Crit - lepas saat OFF)",
+    Value = false,
+    Callback = function(v)
+        C.recordOutOn = v
+        if v then startOutRecord() else stopOutRecord() end
+    end,
+})
+LogTab:Button({
+    Title = "Scan Tombol Mobile (dg_buttons.txt)",
+    Callback = function() dumpMobileButtons() end,
+})
 LogTab:Paragraph({
     Title = "Info Hitreg",
-    Desc = "Script ini TIDAK memakai hook __namecall/__newindex sama sekali, sehingga serangan & hitreg kamu tetap 100% normal.",
+    Desc = "Default TANPA hook metatable (hitreg 100% normal). Auto Attack menekan tombol asli game agar animasi + hitbox jalan natural. Nyalakan Record OUT sebentar saja saat mau rekam argumen Ultimate/Critical.",
 })
 
 -- ============================================================
@@ -809,6 +1067,7 @@ LogTab:Paragraph({
 -- ============================================================
 local function StopAll()
     running = false
+    C.autoAttack = false
     C.autoParryBlock = false
     C.autoParryInstant = false
     C.autoDodge = false
@@ -817,10 +1076,12 @@ local function StopAll()
     C.fullbright = false
     C.noFog = false
     C.antiLag = false
+    C.recordOutOn = false
     clearTargetLock()
     clearESP()
     refreshLight()
     refreshAntiLag()
+    stopOutRecord()
     stopSafeLog()
     for _, c in ipairs(combatConns) do pcall(function() c:Disconnect() end) end
     combatConns = {}
