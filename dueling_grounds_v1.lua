@@ -176,6 +176,12 @@ local function findMobileAttackButton(kind)
                 if d:IsA("TextButton") and type(d.Text) == "string" then
                     label = label .. " " .. string.lower(d.Text)
                 end
+                -- Banyak tombol mobile berupa ImageButton yang teksnya ada di child TextLabel
+                for _, sub in ipairs(d:GetDescendants()) do
+                    if sub:IsA("TextLabel") and type(sub.Text) == "string" and #sub.Text > 0 then
+                        label = label .. " " .. string.lower(sub.Text)
+                    end
+                end
                 for i, kw in ipairs(keywords) do
                     if string.find(label, kw, 1, true) then
                         local score = (#keywords - i + 1) * 10
