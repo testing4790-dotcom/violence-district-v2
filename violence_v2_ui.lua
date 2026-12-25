@@ -19,9 +19,10 @@ local RemotesRoot = RS:FindFirstChild("Remotes") or RS:WaitForChild("Remotes", 1
 
 local function findRemote(...)
     local cur = RemotesRoot
-    for i = 1, select("#", ...) do
+    local path = {...}
+    for i = 1, #path do
         if not cur then return nil end
-        cur = cur:FindFirstChild(select(i, ...))
+        cur = cur:FindFirstChild(path[i])
     end
     return cur
 end
@@ -745,7 +746,8 @@ end
 -- ============================================================
 -- Hooks: satu __namecall + satu __newindex (tidak dobel)
 -- ============================================================
-local mt = getrawmetatable(game)
+local okMt, mt = pcall(getrawmetatable, game)
+if not okMt then mt = nil end
 local oldNamecall, myNamecall
 local oldNewIndex, myNewIndex
 local hookOK = false
@@ -1110,6 +1112,7 @@ local Window = WindUI:CreateWindow({
     Author = "Updated Core + Logger",
     Folder = "ViolenceV2_config",
     Size = UDim2.fromOffset(420, 350),
+    SideBarWidth = 140,
     Transparent = true,
     Theme = "Dark",
     HasOutline = false,
@@ -1135,6 +1138,7 @@ local PlayerTab = Window:Tab({ Title = "Player", Icon = "user" })
 local EspTab    = Window:Tab({ Title = "ESP", Icon = "eye" })
 local UtilTab   = Window:Tab({ Title = "Utility", Icon = "zap" })
 local LogTab    = Window:Tab({ Title = "Logger", Icon = "info" })
+pcall(function() Window:SelectTab(1) end)
 
 -- Player tab
 PlayerTab:Section({ Title = "Killer: Auto Attack", Icon = "swords" })
