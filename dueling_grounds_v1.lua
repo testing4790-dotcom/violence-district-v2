@@ -41,6 +41,7 @@ local R = {
     RequestHitbox      = findRemote("PlayerCharacter", "Request", "RequestHitboxOnImpact"),
     -- Update (Server -> Client)
     RegisterImpact     = findRemote("PlayerCharacter", "Update", "RegisterImpact"),
+    PostureBreak       = findRemote("Combat", "PostureBreak"),
 }
 
 -- ============================================================
@@ -71,6 +72,10 @@ local C = {
     attackRange      = 11,
     attackDelay      = 0.65,
     attackIgnoreSafe = false,
+    autoUltimate     = false,
+    ultRange         = 14,
+    autoCrit         = false,
+    autoFace         = false,
     autoParryBlock   = false,
     autoParryInstant = false,
     autoDodge        = false,
@@ -159,6 +164,7 @@ end
 -- Auto Attack (Trigger tombol / input asli -> animasi + hitbox penuh)
 -- ============================================================
 local lastAutoAttack = 0
+local lastAutoUlt = 0
 local comboStep = 0
 
 local function getMobileBtn(btnName)
@@ -265,6 +271,53 @@ local function updateAutoAttack()
 
     lastAutoAttack = now
     triggerNativeAttack(kind)
+end
+
+local function updateAutoUltimate()
+    if not C.autoUltimate then return end
+    local now = tick()
+    if now - lastAutoUlt < 1.0 then return end
+    local ultBtn = getMobileBtn("Ultimate")
+    if not ultBtn then return end
+
+    local myRoot = getLocalRoot()
+    if not myRoot then return end
+    for _, m in ipairs(getEnemyModels()) do
+        local safeOk = (not C.attackIgnoreSafe) or (m:GetAttribute("InSafeZone") ~= true)
+        if isEnemyAlive(m) and safeOk then
+            local hrp = m:FindFirstChild("HumanoidRootPart")
+            if hrp and (myRoot.Position - hrp.Position).Magnitude <= C.ultRange then
+                lastAutoUlt = now
+                pressGuiButton(ultBtn, 0.08)
+                return
+            end
+        end
+    end
+end
+
+local function updateAutoFace()
+    if not C.autoFace then return end
+    local cam = WS.CurrentCamera
+    local myRoot = getLocalRoot()
+    if not cam or not myRoot then return end
+    local bestHRP, bestDist = nil, math.max(C.attackRange + 8, 22)
+    for _, m in ipairs(getEnemyModels()) do
+        if isEnemyAlive(m) and m:GetAttribute("InSafeZone") ~= true then
+            local hrp = m:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                local d = (myRoot.Position - hrp.Position).Magnitude
+                if d < bestDist then
+                    bestDist = d
+                    bestHRP = hrp
+                end
+            end
+        end
+    end
+    if bestHRP then
+        local camPos = cam.CFrame.Position
+        local targetCF = CFrame.lookAt(camPos, bestHRP.Position)
+        cam.CFrame = cam.CFrame:Lerp(targetCF, 0.35)
+    end
 end
 
 local function dumpMobileButtons()
@@ -403,6 +456,23 @@ if R.RegisterImpact and R.RegisterImpact:IsA("RemoteEvent") then
                         endTime = now,
                     }
                 )
+            end)
+        end
+    end)
+    table.insert(combatConns, c)
+end
+
+-- Auto Critical Strike saat Posture musuh pecah
+if R.PostureBreak and R.PostureBreak:IsA("RemoteEvent") then
+    local c = R.PostureBreak.OnClientEvent:Connect(function(victim)
+        if not C.autoCrit then return end
+        if typeof(victim) ~= "Instance" or not victim:IsA("Model") then return end
+        if victim:GetAttribute("UserId") == LP.UserId then return end
+        local myRoot = getLocalRoot()
+        local vRoot = victim:FindFirstChild("HumanoidRootPart")
+        if myRoot and vRoot and (myRoot.Position - vRoot.Position).Magnitude <= 16 then
+            task.delay(0.08, function()
+                triggerNativeAttack("Light")
             end)
         end
     end)
@@ -834,11 +904,18 @@ end
 -- Master Loop
 -- ============================================================
 local running = true
-local lastESP, lastLock, lastAtk, lastFlush = 0, 0, 0, 0
+local lastESP, lastLock, lastAtk, lastUlt, lastFlush = 0, 0, 0, 0, 0
 
 task.spawn(function()
     while running do
         local now = tick()
+        if C.autoFace then
+            pcall(updateAutoFace)
+        end
+        if C.autoUltimate and now - lastUlt >= 0.12 then
+            lastUlt = now
+            pcall(updateAutoUltimate)
+        end
         if C.autoAttack and now - lastAtk >= 0.08 then
             lastAtk = now
             pcall(updateAutoAttack)
@@ -855,7 +932,7 @@ task.spawn(function()
             lastFlush = now
             pcall(flushSafeLog)
         end
-        task.wait(0.08)
+        task.wait(0.04)
     end
 end)
 
@@ -924,6 +1001,27 @@ CombatTab:Toggle({
     Title = "Skip Musuh di SafeZone",
     Value = false,
     Callback = function(v) C.attackIgnoreSafe = v end,
+})
+CombatTab:Toggle({
+    Title = "Auto Ultimate (Saat Tombol Ult Muncul)",
+    Value = false,
+    Callback = function(v) C.autoUltimate = v end,
+})
+CombatTab:Slider({
+    Title = "Jarak Auto Ultimate (studs)",
+    Value = { Min = 6, Max = 28, Default = 14 },
+    Step = 1,
+    Callback = function(v) C.ultRange = v end,
+})
+CombatTab:Toggle({
+    Title = "Auto Critical (Saat Posture Musuh Pecah)",
+    Value = false,
+    Callback = function(v) C.autoCrit = v end,
+})
+CombatTab:Toggle({
+    Title = "Auto Aim Kamera ke Musuh",
+    Value = false,
+    Callback = function(v) C.autoFace = v end,
 })
 CombatTab:Button({
     Title = "Tes Pencet LIGHT (Cek Jarak & Tombol)",
@@ -1042,6 +1140,9 @@ UtilTab:Button({
     Callback = function()
         C.autoParryBlock = false
         C.autoAttack = false
+        C.autoUltimate = false
+        C.autoCrit = false
+        C.autoFace = false
         C.autoParryInstant = false
         C.autoDodge = false
         C.autoLock = false
@@ -1093,6 +1194,9 @@ LogTab:Paragraph({
 local function StopAll()
     running = false
     C.autoAttack = false
+    C.autoUltimate = false
+    C.autoCrit = false
+    C.autoFace = false
     C.autoParryBlock = false
     C.autoParryInstant = false
     C.autoDodge = false
