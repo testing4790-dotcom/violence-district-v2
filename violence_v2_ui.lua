@@ -536,6 +536,23 @@ local INCOMING_KEYWORDS = {
     "spear", "mori", "kill", "down", "carried", "interact", "interract",
     "chase", "stalking", "instinct",
 }
+-- Remote yang selalu rame (per-frame / pergerakan) dan bikin file log
+-- membengkak tanpa berguna untuk analisa aksi. Selalu dibuang dari log.
+local NOISY_PATTERNS = {
+    "updatecharacterlook", "replicatecharacterlook", "pushremote",
+    "snapshotremote", "getping", "timeupdateevent", "playsoundclient",
+    "forgevfx",
+}
+
+local function isNoisyRemote(rel)
+    local low = string.lower(rel)
+    for _, pat in ipairs(NOISY_PATTERNS) do
+        if string.find(low, pat, 1, true) then
+            return true
+        end
+    end
+    return false
+end
 
 local logger = {
     on = false,
@@ -593,14 +610,21 @@ local function logContext()
         local hum = getHum(c)
         local root = getRoot(c)
         local pos = "nil"
+        local state, walkSpeed, jumpPower = "?", "?", "?"
         if root then
             pos = string.format("%.1f,%.1f,%.1f", root.Position.X, root.Position.Y, root.Position.Z)
         end
+        if hum then
+            pcall(function() state = tostring(hum:GetState()) end)
+            pcall(function() walkSpeed = string.format("%.1f", hum.WalkSpeed) end)
+            pcall(function() jumpPower = string.format("%.1f", hum.JumpPower) end)
+        end
         return string.format(
-            " | role=%s hp=%s pos=%s knocked=%s hookedProgress=%s hookCount=%s carried=%s",
+            " | role=%s hp=%s pos=%s state=%s ws=%s jp=%s knocked=%s hookedProgress=%s hookCount=%s carried=%s",
             isKillerChar(c) and "Killer" or "Survivor",
             hum and math.floor(hum.Health) or "?",
             pos,
+            state, walkSpeed, jumpPower,
             tostring(c:GetAttribute("Knocked")),
             tostring(c:GetAttribute("HookedProgress")),
             tostring(c:GetAttribute("HookCount")),
@@ -640,6 +664,12 @@ local function emitLog(line)
     logger.buffer[#logger.buffer + 1] = line
 end
 
+local function sysLog(text)
+    if logger.on then
+        emitLog(string.format("[%.3f] SYS %s", tick() - logger.t0, text))
+    end
+end
+
 local function flushLogger()
     if #logger.buffer == 0 then return end
     local chunk = table.concat(logger.buffer, "\n") .. "\n"
@@ -658,6 +688,7 @@ local function logOutgoing(self, method, ...)
         local okFull, full = pcall(function() return self:GetFullName() end)
         if not okFull then return end
         local rel = full:gsub("^ReplicatedStorage%.Remotes%.?", "")
+        if isNoisyRemote(rel) then return end
         local parts = {}
         for i = 1, nArgs do
             parts[i] = serialize(args[i], 0, {})
@@ -698,6 +729,7 @@ local function startIncoming()
                 local okConn, conn = pcall(function()
                     return obj.OnClientEvent:Connect(function(...)
                         if not logger.on then return end
+                        if isNoisyRemote(rel) then return end
                         if not C.logAllIncoming and not isInterestingIncoming(rel) then return end
                         logIncoming(rel, ...)
                     end)
@@ -724,6 +756,11 @@ local function startLogger()
     end
     emitLog(string.format("[START] time=%d place=%d creator=%d", os.time(), game.PlaceId, game.CreatorId))
     emitLog("[CTX] " .. logContext())
+    emitLog(string.format("[FLAGS] autoAtk=%s autoRepair=%s autoHeal=%s speedOn=%s speed=%s antiSlow=%s fullbright=%s noFog=%s antiLag=%s logAllIncoming=%s",
+        tostring(C.autoAtk), tostring(C.autoRepair), tostring(C.autoHeal),
+        tostring(C.speedOn), tostring(C.speed), tostring(C.antiSlow),
+        tostring(C.fullbright), tostring(C.noFog), tostring(C.antiLag),
+        tostring(C.logAllIncoming)))
     startIncoming()
     if type(writefile) ~= "function" then
         notify("Logger", "writefile tidak tersedia di executor ini!")
@@ -941,7 +978,7 @@ end
 local function tryAutoRepair()
     local myRoot = getRoot(LP.Character)
     if not myRoot then return end
-    local gen, point = findNearestGenerator(10)
+    local gen, point, dist = findNearestGenerator(10)
     if not gen then return end
 
     -- Perfect skillcheck bila GUI skillcheck sedang tampil
@@ -949,6 +986,7 @@ local function tryAutoRepair()
     local gui = pg and pg:FindFirstChild("SkillCheckPromptGui")
     local check = gui and gui:FindFirstChild("Check")
     if check and check:IsA("GuiObject") and check.Visible and R.GenSkill then
+        sysLog("repair skillcheck success gen=" .. gen:GetFullName())
         pcall(function() R.GenSkill:FireServer("success", 1, gen, point) end)
         pcall(function() check.Visible = false end)
     end
@@ -969,6 +1007,8 @@ local function tryAutoRepair()
         for _, r in ipairs(RepairRemotes) do
             pcall(function() r:FireServer(gen) end)
         end
+        sysLog(string.format("repair start gen=%s dist=%.1f prompt=%s",
+            gen:GetFullName(), dist or -1, tostring(firedPrompt)))
     end
 end
 
@@ -1018,6 +1058,7 @@ local function tryAutoHeal()
     local gui = pg and pg:FindFirstChild("SkillCheckPromptGui")
     local check = gui and gui:FindFirstChild("Check")
     if check and check:IsA("GuiObject") and check.Visible and R.HealSkill then
+        sysLog("heal skillcheck success target=" .. target.Name)
         pcall(function() R.HealSkill:FireServer("success", 1, targetChar) end)
         pcall(function() check.Visible = false end)
     end
@@ -1042,6 +1083,7 @@ local function tryAutoHeal()
                 pcall(function() r:FireServer(target) end)
             end
         end
+        sysLog("heal start target=" .. target.Name .. " prompt=" .. tostring(foundPrompt))
     end
 end
 
@@ -1145,7 +1187,10 @@ PlayerTab:Section({ Title = "Killer: Auto Attack", Icon = "swords" })
 PlayerTab:Toggle({
     Title = "Auto Attack (Killer)",
     Value = false,
-    Callback = function(v) C.autoAtk = v end,
+    Callback = function(v)
+        C.autoAtk = v
+        sysLog("autoAtk=" .. tostring(v))
+    end,
 })
 PlayerTab:Slider({
     Title = "Attack Range",
@@ -1164,19 +1209,28 @@ PlayerTab:Section({ Title = "Survivor: Auto Support", Icon = "zap" })
 PlayerTab:Toggle({
     Title = "Auto Repair Generator",
     Value = false,
-    Callback = function(v) C.autoRepair = v end,
+    Callback = function(v)
+        C.autoRepair = v
+        sysLog("autoRepair=" .. tostring(v) .. " (butuh generator <=10 studs)")
+    end,
 })
 PlayerTab:Toggle({
     Title = "Auto Heal / Revive",
     Value = false,
-    Callback = function(v) C.autoHeal = v end,
+    Callback = function(v)
+        C.autoHeal = v
+        sysLog("autoHeal=" .. tostring(v) .. " (butuh target <=8 studs)")
+    end,
 })
 
 PlayerTab:Section({ Title = "Movement", Icon = "target" })
 PlayerTab:Toggle({
     Title = "Speed Hack",
     Value = false,
-    Callback = function(v) setSpeedOn(v) end,
+    Callback = function(v)
+        setSpeedOn(v)
+        sysLog("speedOn=" .. tostring(v) .. " speed=" .. tostring(C.speed))
+    end,
 })
 PlayerTab:Slider({
     Title = "Speed Value",
@@ -1266,6 +1320,7 @@ UtilTab:Toggle({
     Value = false,
     Callback = function(v)
         C.antiSlow = v
+        sysLog("antiSlow=" .. tostring(v))
         if v then applyAntiSlowStates() end
     end,
 })
@@ -1308,9 +1363,12 @@ LogTab:Toggle({
     end,
 })
 LogTab:Toggle({
-    Title = "Log semua OnClientEvent",
+    Title = "Log semua OnClientEvent (verbose)",
     Value = false,
-    Callback = function(v) C.logAllIncoming = v end,
+    Callback = function(v)
+        C.logAllIncoming = v
+        sysLog("logAllIncoming=" .. tostring(v))
+    end,
 })
 LogTab:Button({
     Title = "Flush Log Sekarang",
