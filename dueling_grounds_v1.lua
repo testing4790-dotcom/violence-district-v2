@@ -12,6 +12,7 @@ local Players    = game:GetService("Players")
 local RS         = game:GetService("ReplicatedStorage")
 local WS         = game:GetService("Workspace")
 local Lighting   = game:GetService("Lighting")
+local GuiService = game:GetService("GuiService")
 local VIM        = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
 local LP         = Players.LocalPlayer
 
@@ -68,6 +69,7 @@ local C = {
     attackMode       = "Light", -- "Light", "Heavy", "Combo (3L+1H)"
     attackRange      = 11,
     attackDelay      = 0.65,
+    attackIgnoreSafe = false,
     autoParryBlock   = false,
     autoParryInstant = false,
     autoDodge        = false,
@@ -174,23 +176,37 @@ local function pressGuiButton(btn, holdSec)
     if not btn or not btn.Parent then return false end
     holdSec = holdSec or 0.06
     local fired = false
+
+    -- 1. VirtualInputManager di titik tengah tombol (memicu InputBegan/Touch/MouseButton1Down asli)
+    if VIM and btn.AbsoluteSize.X > 0 and btn.AbsoluteSize.Y > 0 then
+        local insetOk, inset = pcall(function() return GuiService:GetGuiInset() end)
+        local iy = (insetOk and inset) and inset.Y or 36
+        local cx = btn.AbsolutePosition.X + btn.AbsoluteSize.X * 0.5
+        local cy = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5 + iy
+        -- Coba TouchEvent dulu (untuk mobile), lalu MouseButtonEvent
+        local touchId = math.random(100, 9999)
+        local okTouch = pcall(function()
+            VIM:SendTouchEvent(touchId, 0, cx, cy)
+            task.delay(holdSec, function()
+                pcall(function() VIM:SendTouchEvent(touchId, 2, cx, cy) end)
+            end)
+        end)
+        if okTouch then fired = true end
+        local okMouse = pcall(function()
+            VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+            task.delay(holdSec, function()
+                pcall(function() VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1) end)
+            end)
+        end)
+        if okMouse then fired = true end
+    end
+
+    -- 2. firesignal pelengkap (tidak memblokir VIM)
     if type(firesignal) == "function" then
         pcall(function() firesignal(btn.MouseButton1Down); fired = true end)
         task.delay(holdSec, function()
             pcall(function() firesignal(btn.MouseButton1Up) end)
             pcall(function() firesignal(btn.Activated) end)
-        end)
-        if fired then return true end
-    end
-    if VIM and btn.AbsoluteSize.X > 0 and btn.AbsoluteSize.Y > 0 then
-        local cx = btn.AbsolutePosition.X + btn.AbsoluteSize.X * 0.5
-        local cy = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5 + 36
-        pcall(function()
-            VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-            task.delay(holdSec, function()
-                pcall(function() VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1) end)
-            end)
-            fired = true
         end)
     end
     return fired
@@ -221,7 +237,8 @@ local function updateAutoAttack()
 
     local nearest, nearestDist = nil, C.attackRange
     for _, m in ipairs(getEnemyModels()) do
-        if isEnemyAlive(m) and m:GetAttribute("InSafeZone") ~= true then
+        local safeOk = (not C.attackIgnoreSafe) or (m:GetAttribute("InSafeZone") ~= true)
+        if isEnemyAlive(m) and safeOk then
             local hrp = m:FindFirstChild("HumanoidRootPart")
             if hrp then
                 local d = (myRoot.Position - hrp.Position).Magnitude
@@ -898,6 +915,30 @@ CombatTab:Slider({
     Value = { Min = 300, Max = 1500, Default = 650 },
     Step = 50,
     Callback = function(v) C.attackDelay = v / 1000 end,
+})
+CombatTab:Toggle({
+    Title = "Skip Musuh di SafeZone",
+    Value = false,
+    Callback = function(v) C.attackIgnoreSafe = v end,
+})
+CombatTab:Button({
+    Title = "Tes Pencet LIGHT (Cek Jarak & Tombol)",
+    Callback = function()
+        local btn = getMobileBtn("LightAttack")
+        local myRoot = getLocalRoot()
+        local enemies = getEnemyModels()
+        local minD = 9999
+        for _, m in ipairs(enemies) do
+            local hrp = m:FindFirstChild("HumanoidRootPart")
+            if hrp and myRoot then
+                local d = (myRoot.Position - hrp.Position).Magnitude
+                if d < minD then minD = d end
+            end
+        end
+        local ok = btn and pressGuiButton(btn, 0.08) or false
+        notify("Tes LIGHT", string.format("Btn=%s | Musuh=%d | Terdekat=%.1fm | Klik=%s",
+            btn and "ADA" or "HILANG", #enemies, minD, tostring(ok)))
+    end,
 })
 
 CombatTab:Section({ Title = "Defense (Tanpa Hook Hitreg Aman)", Icon = "shield" })
