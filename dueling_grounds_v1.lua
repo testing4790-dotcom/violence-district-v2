@@ -13,6 +13,7 @@ local RS         = game:GetService("ReplicatedStorage")
 local WS         = game:GetService("Workspace")
 local Lighting   = game:GetService("Lighting")
 local GuiService = game:GetService("GuiService")
+local UIS        = game:GetService("UserInputService")
 local VIM        = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
 local LP         = Players.LocalPlayer
 
@@ -177,28 +178,31 @@ local function pressGuiButton(btn, holdSec)
     holdSec = holdSec or 0.06
     local fired = false
 
-    -- 1. VirtualInputManager di titik tengah tombol (memicu InputBegan/Touch/MouseButton1Down asli)
+    -- 1. VirtualInputManager di titik tengah tombol
+    -- Di HP (TouchEnabled), HANYA pakai SendTouchEvent supaya game tidak pindah ke mode Mouse!
     if VIM and btn.AbsoluteSize.X > 0 and btn.AbsoluteSize.Y > 0 then
         local insetOk, inset = pcall(function() return GuiService:GetGuiInset() end)
         local iy = (insetOk and inset) and inset.Y or 36
         local cx = btn.AbsolutePosition.X + btn.AbsoluteSize.X * 0.5
         local cy = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5 + iy
-        -- Coba TouchEvent dulu (untuk mobile), lalu MouseButtonEvent
-        local touchId = math.random(100, 9999)
-        local okTouch = pcall(function()
-            VIM:SendTouchEvent(touchId, 0, cx, cy)
-            task.delay(holdSec, function()
-                pcall(function() VIM:SendTouchEvent(touchId, 2, cx, cy) end)
+        if UIS.TouchEnabled then
+            local touchId = math.random(100, 9999)
+            local okTouch = pcall(function()
+                VIM:SendTouchEvent(touchId, 0, cx, cy)
+                task.delay(holdSec, function()
+                    pcall(function() VIM:SendTouchEvent(touchId, 2, cx, cy) end)
+                end)
             end)
-        end)
-        if okTouch then fired = true end
-        local okMouse = pcall(function()
-            VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-            task.delay(holdSec, function()
-                pcall(function() VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1) end)
+            if okTouch then fired = true end
+        else
+            local okMouse = pcall(function()
+                VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+                task.delay(holdSec, function()
+                    pcall(function() VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1) end)
+                end)
             end)
-        end)
-        if okMouse then fired = true end
+            if okMouse then fired = true end
+        end
     end
 
     -- 2. firesignal pelengkap (tidak memblokir VIM)
@@ -1067,7 +1071,7 @@ LogTab:Toggle({
     end,
 })
 LogTab:Toggle({
-    Title = "Record OUT On-Demand (Ult/Crit - lepas saat OFF)",
+    Title = "Record OUT (PERINGATAN: matikan saat duel!)",
     Value = false,
     Callback = function(v)
         C.recordOutOn = v
